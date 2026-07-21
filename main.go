@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -118,6 +119,27 @@ func main() {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name: "bambu_upload_file",
+		Description: "Envia um arquivo .gcode.3mf (já fatiado) do disco local pro cartão SD da impressora via " +
+			"FTPS. Mesma restrição de rede local. Não inicia a impressão — use bambu_print_file depois.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in uploadFileInput) (*mcp.CallToolResult, any, error) {
+		if lanHost == "" || lanAccessCode == "" {
+			return errResult(lanUnavailableMsg), nil, nil
+		}
+		if in.LocalPath == "" {
+			return errResult("informe local_path: caminho do .gcode.3mf nesta máquina."), nil, nil
+		}
+		remoteName := in.RemoteName
+		if remoteName == "" {
+			remoteName = filepath.Base(in.LocalPath)
+		}
+		if err := uploadFile(lanHost, lanAccessCode, in.LocalPath, remoteName); err != nil {
+			return errResult(err.Error()), nil, nil
+		}
+		return textResult(fmt.Sprintf(`{"ok":true,"remote_name":%q}`, remoteName)), nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name: "bambu_print_file",
 		Description: "Inicia a impressão de um .gcode.3mf JÁ enviado antes pro cartão SD (via FTPS — ver README). " +
 			"Mesma restrição de rede local. Gasta material e tempo de máquina. Exige confirm=true.",
@@ -164,6 +186,11 @@ type printFileInput struct {
 	Plate      int    `json:"plate,omitempty" jsonschema:"número do plate dentro do 3mf (padrão 1)"`
 	AmsMapping []int  `json:"ams_mapping,omitempty" jsonschema:"slot do AMS por cor do arquivo (índice=cor, valor=slot 0-3 ou -1 pra bobina externa); padrão [0]"`
 	Confirm    bool   `json:"confirm" jsonschema:"precisa ser true — confirmação explícita, inicia uma impressão de verdade"`
+}
+
+type uploadFileInput struct {
+	LocalPath  string `json:"local_path" jsonschema:"caminho do .gcode.3mf nesta máquina (onde o servidor MCP roda)"`
+	RemoteName string `json:"remote_name,omitempty" jsonschema:"nome do arquivo no cartão SD (padrão: mesmo nome do arquivo local)"`
 }
 
 func textResult(text string) *mcp.CallToolResult {

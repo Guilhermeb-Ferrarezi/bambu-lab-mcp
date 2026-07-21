@@ -11,6 +11,7 @@ Servidor MCP (Model Context Protocol) pra monitorar e controlar uma impressora
 | `bambu_pause` | Pausa a impressão em andamento | LAN — só na mesma rede da impressora |
 | `bambu_resume` | Retoma impressão pausada | LAN |
 | `bambu_stop` | Cancela a impressão (irreversível, exige `confirm: true`) | LAN |
+| `bambu_upload_file` | Envia um `.gcode.3mf` do disco local pro cartão SD (FTPS) | LAN |
 | `bambu_print_file` | Inicia impressão de um `.gcode.3mf` já no cartão SD (exige `confirm: true`) | LAN |
 
 ## Por que dois transportes
@@ -81,51 +82,25 @@ BAMBU_LAN_HOST=192.168.1.x BAMBU_LAN_ACCESS_CODE=... \
 Fala MCP via stdio — registra como qualquer outro servidor MCP local
 (`claude mcp add` ou editando `mcpServers` na config do cliente).
 
-## Enviar um arquivo (`bambu_print_file`)
+## Enviar um arquivo (`bambu_upload_file`)
 
-Esse servidor **não faz upload** de arquivo novo — só inicia a impressão de
-algo que já está no cartão SD. Pra subir um `.gcode.3mf`, use FTPS
-(porta 990, TLS **implícito** — não confundir com `AUTH TLS` explícito do
-`ftplib.FTP_TLS` padrão; a Bambu faz handshake TLS já na conexão). Exemplo em
-Python:
-
-```python
-import ftplib, ssl
-
-class ImplicitFTP_TLS(ftplib.FTP_TLS):
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self._sock = None
-    @property
-    def sock(self): return self._sock
-    @sock.setter
-    def sock(self, v):
-        if v is not None and not isinstance(v, ssl.SSLSocket):
-            v = self.context.wrap_socket(v)
-        self._sock = v
-
-ftp = ImplicitFTP_TLS()
-ftp.context.check_hostname = False
-ftp.context.verify_mode = ssl.CERT_NONE
-ftp.connect(host, 990, timeout=15)
-ftp.login("bblp", access_code)
-ftp.prot_p()
-with open("modelo.gcode.3mf", "rb") as f:
-    try:
-        ftp.storbinary("STOR modelo.gcode.3mf", f)
-    except (TimeoutError, ftplib.error_temp):
-        pass  # firmware nao responde ao close_notify do TLS; upload ja completou
-```
+`bambu_upload_file` sobe um `.gcode.3mf` do disco (onde o servidor MCP roda)
+pro cartão SD via FTPS — porta 990, TLS **implícito** (handshake já na
+conexão, diferente do `AUTH TLS` explícito de um client FTP genérico). Um
+detalhe que custou pra descobrir: o **canal de dados precisa reutilizar a
+mesma sessão TLS do canal de controle** (RFC 4217) — sem isso alguns
+servidores FTPS aceitam a conexão e o `STOR` normalmente, mas descartam
+parte dos dados sem erro nenhum. `ftp.go` faz isso via
+`tls.Config.ClientSessionCache` compartilhado entre as duas conexões.
 
 O arquivo precisa ser um `.gcode.3mf` (3mf **já fatiado**, com o g-code
 embutido) — não um `.stl`/`.3mf` cru. Fatie com qualquer slicer compatível
 com Bambu (OrcaSlicer, Bambu Studio) usando o perfil de máquina certo
-(`Bambu Lab A1`, etc.) antes de enviar.
+(`Bambu Lab A1`, etc.) antes de enviar. Depois de enviado, use
+`bambu_print_file` com o mesmo nome de arquivo pra iniciar a impressão.
 
 ## Limitações conhecidas
 
-- **`bambu_print_file` não faz upload** — o arquivo precisa já estar no
-  cartão SD (ver acima).
 - **Sem suporte a G-code arbitrário** — só os comandos estruturados
   (`pause`/`resume`/`stop`/`project_file`). Enviar G-code cru é possível no
   protocolo (`print.gcode_line`) mas não está implementado aqui de propósito
